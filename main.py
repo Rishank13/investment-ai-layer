@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from ai.planner import ask_ai_for_plan
+from ai.planner import ask_ai_for_plan, ask_ai_for_reflection
 from ai.reasoner import ask_gemini
 import json
 
@@ -34,31 +34,76 @@ def ask(query: str):
         print("JSON ERROR:", e)
         return {"response": "AI failed to understand request."}
 
-    intent = plan.get("intent")
-    params = plan.get("parameters", {})
+    steps = plan.get("steps", [])
 
-    print("INTENT:", intent)
-    print("PARAMS:", params)
+    if not steps:
+        return {"response": "AI returned no steps."}
 
-    if intent not in TOOLS:
-        return {"response": "AI selected unknown action."}
+    results = []
 
-    if intent in ["get_top_assets", "get_low_volatility_assets", "get_high_cagr_assets"]:
-        if "duration" not in params:
-            params["duration"] = 3
+    for step in steps:
+        intent = step.get("intent")
+        params = step.get("parameters", {})
 
-    func = TOOLS.get(intent)
+        print("STEP INTENT:", intent)
+        print("STEP PARAMS:", params)
+
+        if intent not in TOOLS:
+            continue
+
+        if intent in ["get_top_assets", "get_low_volatility_assets", "get_high_cagr_assets"]:
+            if "duration" not in params:
+                params["duration"] = 3
+
+        func = TOOLS.get(intent)
+
+        try:
+            data = func(**params)
+        except TypeError:
+            data = func()
+
+    results.append({
+        "intent": intent,
+        "data": data
+    })
 
     try:
-        data = func(**params)
-    except TypeError:
-        data = func()
+        reflection_text = ask_ai_for_reflection(query, results)
+        reflection = json.loads(reflection_text)
+    except Exception as e:
+        print("REFLECTION ERROR:", e)
+        reflection = {"need_more_data": False}
+
+    if str(reflection.get("need_more_data")).lower() == "true":
+        next_step = reflection.get("next_step", {})
+        intent = next_step.get("intent")
+        params = next_step.get("parameters", {})
+
+        print("REFLECTION STEP INTENT:", intent)
+        print("REFLECTION STEP PARAMS:", params)
+
+        if intent in TOOLS:
+            if intent in ["get_top_assets", "get_low_volatility_assets", "get_high_cagr_assets"]:
+                if "duration" not in params:
+                    params["duration"] = 3
+
+            func = TOOLS.get(intent)
+
+            try:
+                data = func(**params)
+            except TypeError:
+                data = func()
+
+            results.append({
+                "intent": intent,
+                "data": data
+            })
 
     prompt = f"""
 User Query: {query}
 
-Data:
-{data}
+Data from multiple steps:
+{results}
 
 Give:
 - Key insights
